@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#bfe3ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1c24" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Đi Biển">
+<title>Đi Biển</title>
+<meta name="claude:search" content="Ứng dụng điện thoại cho người đi biển: xem vị trí GPS và khoảng cách ra bờ tính bằng hải lý, chạy được khi không có mạng. Tự động ghi lại từng chuyến đi từ lúc ra khơi tới lúc vào bờ, và xem lại đường đi trên bản đồ, tô màu theo khoảng cách ra bờ, kèm biểu đồ theo thời gian. Phong cách hải đồ, có chế độ ngày và đêm.">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="lib/fonts.css">
+<link rel="stylesheet" href="lib/leaflet.css">
+<style>
+/* VOICE  everyday tool, used outdoors on a boat: calm, very legible, big numbers
+   IDEA   a nautical chart and a chart plotter: chart sea and land colours, magenta course line, a range ruler
+   PICTURE full-bleed live chart with the boat and a magenta line to the nearest shore; under it a range ruler with the boat on it
+   COLOUR day: chart sea #bfe3ee, land #fbfbf2, ink #13242e, magenta #d6127e; night: #0d1c24 ground, lighter magenta
+   TYPE   Be Vietnam Pro 800 for the figure + Be Vietnam Pro 400/500/600 for text, bundled for offline use
+   LAYOUT phone: chart fills the screen, sheet docked at the bottom, tab bar under it; history = list → chart + profile */
+:root{
+  color-scheme:light dark;
+  --sea:light-dark(#bfe3ee,#0f2a36);
+  --land:light-dark(#fbfbf2,#1d2b26);
+  --coast:light-dark(#a8551b,#7a9a86);
+  --bg:light-dark(#ffffff,#0d1c24);
+  --sheet:light-dark(#ffffff,#12262f);
+  --soft:light-dark(#eef6f8,#18323d);
+  --rule:light-dark(#d5e4e9,#244451);
+  --ink:light-dark(#13242e,#e6f1f4);
+  --mute:light-dark(#557080,#8fb0bf);
+  --mag:light-dark(#d6127e,#ff5aa8);
+  --z0:#1f9d55;--z1:#d4a106;--z2:#e8731a;--z3:#d63a3a;--z4:#8b3fd6;
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 "Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+svg{display:block}
+.tnum{font-variant-numeric:tabular-nums}
+main{flex:1;position:relative;min-height:0}
+.view{position:absolute;inset:0;display:flex;flex-direction:column;opacity:0;visibility:hidden;transform:translateY(10px);transition:opacity .22s var(--ease),transform .28s var(--ease),visibility 0s .28s}
+.view.active{opacity:1;visibility:visible;transform:none;transition:opacity .22s var(--ease),transform .28s var(--ease)}
+
+/* ---------- chart (map) ---------- */
+.chart{flex:1;min-height:0;background:var(--sea)}
+.leaflet-container{background:var(--sea);font:inherit}
+.leaflet-control-attribution{font-size:11px;background:color-mix(in srgb,var(--bg) 75%,transparent)!important;color:var(--mute)}
+.leaflet-control-attribution a{color:var(--mute)}
+:root[data-night] .leaflet-tile-pane{filter:invert(1) hue-rotate(185deg) brightness(.85) saturate(.6)}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--sheet);color:var(--ink);box-shadow:0 2px 10px rgba(0,0,0,.18);border-radius:12px}
+.leaflet-popup-content{margin:12px 14px;font-size:14px;line-height:1.45}
+.leaflet-container a.leaflet-popup-close-button{color:var(--mute)}
+.tip{background:var(--mag);color:#fff;border:0;border-radius:8px;font-weight:600;font-size:13px;padding:3px 8px;box-shadow:none}
+.tip:before{display:none}
+.boat{width:34px;height:34px;transition:transform .5s var(--ease)}
+.boat svg{width:34px;height:34px;filter:drop-shadow(0 1px 1px rgba(0,0,0,.3))}
+
+/* floating chips over the chart */
+.topbar{position:absolute;z-index:500;top:calc(env(safe-area-inset-top) + 12px);left:16px;right:16px;display:flex;gap:8px;align-items:center;pointer-events:none}
+.brand{white-space:nowrap;font-weight:800;font-size:17px;letter-spacing:-.01em;margin-right:auto;background:var(--sheet);padding:7px 12px;border-radius:12px;border:1px solid var(--rule);display:flex;gap:7px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;padding:7px 10px;border-radius:12px;background:var(--sheet);border:1px solid var(--rule);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.chip.ok .dot{background:var(--z0)}
+.chip.warn .dot{background:var(--z2)}
+.chip.rec{background:var(--z3);color:#fff;border-color:transparent}
+.chip.rec .dot{background:#fff;animation:pulse 1.4s infinite}
+@keyframes pulse{50%{opacity:.3}}
+.fab{position:absolute;z-index:500;right:16px;width:48px;height:48px;border-radius:14px;background:var(--sheet);border:1px solid var(--rule);display:grid;place-items:center;transition:transform .15s}
+.fab:active{transform:scale(.94)}
+.fab.on{color:var(--mag)}
+#btnLocate{bottom:16px}
+.alert{position:absolute;z-index:600;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 64px);background:var(--z3);color:#fff;font-weight:700;padding:12px 14px;border-radius:14px;display:flex;gap:10px;align-items:center;transform:translateY(-20px);opacity:0;pointer-events:none;transition:all .3s var(--ease)}
+.alert.show{transform:none;opacity:1}
+
+/* ---------- sheet ---------- */
+.sheet{background:var(--sheet);border-top:1px solid var(--rule);border-radius:22px 22px 0 0;margin-top:-22px;position:relative;z-index:550;padding:16px 20px 14px}
+.row{display:flex;align-items:center;gap:12px}
+.label{font-size:14px;font-weight:500;color:var(--mute)}
+.figure{display:flex;align-items:baseline;gap:10px;margin-top:2px}
+.figure .n{font-size:clamp(64px,19vw,84px);font-weight:800;line-height:1;letter-spacing:-.04em;font-variant-numeric:tabular-nums;transition:color .6s}
+.figure .u{font-size:20px;font-weight:600;color:var(--mute)}
+.km{font-size:15px;color:var(--mute);margin-top:4px}
+.compass{margin-left:auto;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;font-weight:600;color:var(--mute);text-align:center}
+.compass svg{width:64px;height:64px}
+#needle{transition:transform .6s var(--ease);transform-origin:32px 32px}
+
+/* range ruler */
+.ruler{margin:14px 0 4px;position:relative;height:46px}
+.bands{position:absolute;left:0;right:0;top:16px;height:10px;display:flex;gap:2px}
+.bands i{flex:1;border-radius:3px;opacity:.85}
+.ticks{white-space:nowrap;position:absolute;left:0;right:0;top:30px;height:16px;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.ticks span{position:absolute;transform:translateX(-50%)}
+.ticks span:first-child{transform:none}
+.ticks span:last-child{transform:translateX(-100%)}
+.marker{position:absolute;top:0;left:0;transform:translateX(-50%);transition:left .6s var(--ease)}
+.marker svg{width:18px;height:16px}
+
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:12px;border-top:1px solid var(--rule)}
+.stats>div{padding:10px 0 2px;border-left:1px solid var(--rule);padding-left:12px}
+.stats>div:first-child{border-left:0;padding-left:0}
+.stats small{display:block;font-size:13px;color:var(--mute)}
+.stats b{display:block;font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.coord{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute);margin-top:10px;font-variant-numeric:tabular-nums}
+.note{font-size:13px;color:var(--z2);margin-top:6px}
+.note:empty{display:none}
+.cta{margin-top:12px;width:100%;height:56px;border-radius:16px;background:var(--ink);color:var(--bg);font-weight:700;font-size:17px;display:flex;align-items:center;justify-content:center;gap:10px;transition:transform .15s,background .3s}
+.cta:active{transform:scale(.98)}
+.cta.stop{background:var(--z3);color:#fff}
+.cta small{font-weight:500;opacity:.85;font-size:14px}
+
+/* ---------- tab bar ---------- */
+nav{display:grid;grid-template-columns:repeat(4,1fr);background:var(--sheet);border-top:1px solid var(--rule);padding-bottom:env(safe-area-inset-bottom);position:relative;z-index:560}
+nav button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:9px 4px 8px;font-size:12px;font-weight:600;color:var(--mute);transition:color .2s}
+nav button svg{width:24px;height:24px;transition:transform .25s var(--ease)}
+nav button.active{color:var(--mag)}
+nav button.active svg{transform:translateY(-1px) scale(1.08)}
+
+/* ---------- history ---------- */
+.page{overflow:auto;flex:1;padding:calc(env(safe-area-inset-top) + 20px) 16px 24px;-webkit-overflow-scrolling:touch}
+.page h1{font-size:34px;font-weight:800;letter-spacing:-.02em;line-height:1.05;margin:0}
+.lede{color:var(--mute);margin:6px 0 18px;font-size:15px}
+.day{font-size:14px;font-weight:600;color:var(--mute);margin:20px 0 8px}
+.trip{display:block;width:100%;text-align:left;background:var(--sheet);border:1px solid var(--rule);border-radius:18px;padding:14px 16px;margin-bottom:10px;transition:transform .15s,border-color .2s}
+.trip:active{transform:scale(.985)}
+.trip .top{display:flex;align-items:flex-start;gap:12px}
+.trip .when{font-weight:700;font-size:17px}
+.trip .dur{font-size:14px;color:var(--mute)}
+.trip .max{margin-left:auto;text-align:right}
+.trip .max b{font-size:26px;font-weight:800;letter-spacing:-.02em;line-height:1;font-variant-numeric:tabular-nums}
+.trip .max small{white-space:nowrap;display:block;font-size:12px;color:var(--mute);margin-top:3px}
+.spark{height:44px;margin-top:10px}
+.trip .foot{display:flex;gap:16px;font-size:13px;color:var(--mute);margin-top:6px;font-variant-numeric:tabular-nums}
+.live{color:var(--z3);font-weight:700}
+.empty{border:1.5px dashed var(--rule);border-radius:18px;padding:28px 20px;text-align:center;color:var(--mute);line-height:1.55}
+.empty svg{margin:0 auto 10px;color:var(--mag)}
+
+/* detail */
+#detail{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg);transform:translateX(100%);transition:transform .32s var(--ease);z-index:2}
+#detail.open{transform:none}
+#detail .chart{flex:1}
+.dhead{position:absolute;z-index:500;top:calc(env(safe-area-inset-top) + 12px);left:16px;right:16px;display:flex;gap:8px;pointer-events:none}
+.dhead>*{pointer-events:auto}
+.iconbtn{height:44px;min-width:44px;padding:0 12px;border-radius:14px;background:var(--sheet);border:1px solid var(--rule);display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:14px;font-weight:600}
+.dhead .sp{flex:1}
+.dsheet{padding-bottom:16px}
+.dtitle{font-size:20px;font-weight:800;letter-spacing:-.01em}
+.dsub{font-size:14px;color:var(--mute)}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:12px}
+.kpis>div{border-left:1px solid var(--rule);padding-left:12px}
+.kpis>div:first-child{border-left:0;padding-left:0}
+.kpis b{display:block;font-size:22px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpis small{font-size:13px;color:var(--mute)}
+.profile{position:relative;height:120px;margin-top:14px;touch-action:none}
+.profile svg{position:absolute;inset:0;width:100%;height:100%}
+.profile text{font-size:11px;fill:var(--mute);font-family:inherit;font-variant-numeric:tabular-nums;paint-order:stroke;stroke:var(--sheet);stroke-width:3px}
+.readout{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute);margin-top:6px;min-height:19px;font-variant-numeric:tabular-nums}
+.readout b{color:var(--ink)}
+
+/* settings */
+.group{background:var(--sheet);border:1px solid var(--rule);border-radius:18px;padding:4px 16px;margin-bottom:14px}
+.group h2{font-size:14px;font-weight:600;color:var(--mute);margin:14px 0 2px}
+.item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 0;border-top:1px solid var(--rule);font-size:16px}
+.group h2+.item{border-top:0}
+.seg{display:inline-flex;background:var(--soft);border-radius:12px;padding:3px}
+.seg button{padding:7px 11px;border-radius:9px;font-size:14px;font-weight:600;color:var(--mute);transition:background .2s,color .2s}
+.seg button.on{background:var(--sheet);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+select,input[type=number]{font:inherit;font-size:16px;color:var(--ink);background:var(--soft);border:1px solid var(--rule);border-radius:10px;padding:8px 10px;width:118px}
+.switch{appearance:none;width:52px;height:32px;border-radius:99px;background:var(--rule);position:relative;transition:background .2s;flex:none;margin:0}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .25s var(--ease)}
+.switch:checked{background:var(--z0)}
+.switch:checked::after{transform:translateX(20px)}
+.btns{display:flex;gap:8px;padding:12px 0;flex-wrap:wrap}
+.btn{height:44px;padding:0 16px;border-radius:12px;background:var(--soft);font-weight:600;font-size:15px}
+.help{font-size:14px;color:var(--mute);line-height:1.55;margin:0 0 12px}
+.help b{color:var(--ink)}
+/* auto trip status */
+.auto{margin-top:12px;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:16px;background:var(--soft);transition:background .3s}
+.auto b{display:block;font-size:16px;font-weight:700}
+.auto small{display:block;font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+.adot{flex:none;width:12px;height:12px;border-radius:50%;background:var(--z0);box-shadow:0 0 0 4px color-mix(in srgb,var(--z0) 25%,transparent)}
+.auto.sea{background:color-mix(in srgb,var(--z3) 12%,var(--sheet))}
+.auto.sea .adot{background:var(--z3);box-shadow:0 0 0 4px color-mix(in srgb,var(--z3) 25%,transparent);animation:pulse 1.4s infinite}
+.auto.near{background:color-mix(in srgb,var(--z2) 14%,var(--sheet))}
+.auto.near .adot{background:var(--z2);box-shadow:0 0 0 4px color-mix(in srgb,var(--z2) 25%,transparent)}
+/* weather */
+:root{--wcloud:light-dark(#9fb3bf,#6f8796);--wstorm:light-dark(#5b6b78,#4a5a68)}
+.wtop{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#wxRefresh.spin svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.wnote{font-size:14px;color:var(--z2);background:color-mix(in srgb,var(--z2) 12%,var(--sheet));border-radius:12px;padding:9px 12px;margin-bottom:12px}
+.wnow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;background:var(--sheet);border:1px solid var(--rule);border-radius:20px;padding:16px}
+.wcap{border-radius:16px;padding:12px 14px;background:color-mix(in srgb,var(--c) 16%,var(--sheet))}
+.wcap small{display:block;font-size:13px;color:var(--mute)}
+.wcap b{display:block;font-size:40px;font-weight:800;letter-spacing:-.03em;line-height:1.05;color:var(--c);white-space:nowrap}
+.wcap span{display:block;font-size:13px;font-weight:600;margin-top:2px}
+.wnowside{display:grid;gap:9px;font-size:14px;line-height:1.3}
+.wrow{display:flex;align-items:center;gap:9px}
+.wrow svg{flex:none;color:var(--ink)}
+.wdays{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:16px 0 12px;background:var(--soft);border-radius:16px;padding:4px}
+.wdays button{border-radius:12px;padding:8px 6px;text-align:center;color:var(--mute);transition:background .2s,color .2s}
+.wdays button b{display:block;font-size:15px}
+.wdays button small{font-size:12px;white-space:nowrap}
+.wdays button.on{background:var(--sheet);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.walert{display:flex;gap:10px;align-items:flex-start;border-radius:14px;padding:10px 12px;margin-bottom:8px}
+.walert svg{flex:none;margin-top:2px}
+.walert b{display:block;font-size:15px}
+.walert small{display:block;font-size:13px;font-variant-numeric:tabular-nums;opacity:.85}
+.walert.l2{background:color-mix(in srgb,var(--z2) 16%,var(--sheet));color:light-dark(#8a3d00,#ffb26b)}
+.walert.l3{background:var(--z3);color:#fff}
+.walert.ok{background:color-mix(in srgb,var(--z0) 14%,var(--sheet));color:light-dark(#11663a,#7fe3a8)}
+.wchart{background:var(--sheet);border:1px solid var(--rule);border-radius:20px;padding:14px 12px 8px;margin:12px 0}
+.wct{display:flex;justify-content:space-between;align-items:center;font-size:14px;margin:0 4px 8px}
+.wct span{color:var(--mute);font-size:12px;display:flex;align-items:center;gap:5px}
+.lg,.lg2{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--z1)}
+.lg2{background:var(--rule)}
+.wbars{display:flex;gap:2px;height:150px;align-items:stretch}
+.wbar{flex:1;display:flex;flex-direction:column;align-items:center;padding:0;border-radius:6px;min-width:0}
+.wbar.now{background:var(--soft)}
+.wic{height:18px;display:grid;place-items:center}
+.wcol{flex:1;width:100%;position:relative;display:block}
+.wcol i{position:absolute;bottom:0;left:15%;right:15%;border-radius:3px 3px 1px 1px}
+.wcol .g{background:var(--rule)}
+.wcol .v{transition:height .4s var(--ease)}
+.wn{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;height:16px;line-height:16px}
+.wh{font-size:11px;color:var(--mute);height:14px;line-height:14px;font-variant-numeric:tabular-nums}
+.wlist{background:var(--sheet);border:1px solid var(--rule);border-radius:20px;overflow:hidden}
+.whead,.whr{display:grid;grid-template-columns:48px minmax(0,1.6fr) minmax(0,1.2fr) minmax(0,.9fr) minmax(0,.7fr);gap:8px;align-items:center;padding:9px 12px}
+.whead{font-size:12px;font-weight:600;color:var(--mute);border-bottom:1px solid var(--rule)}
+.whr{border-top:1px solid var(--rule);font-variant-numeric:tabular-nums;scroll-margin:80px}
+.whead+.whr{border-top:0}
+.whr.now{background:var(--soft);box-shadow:inset 3px 0 0 var(--mag)}
+.whr.bad{background:color-mix(in srgb,var(--z3) 9%,var(--sheet))}
+.whr.flash{animation:flash 1.2s}
+@keyframes flash{0%,40%{background:color-mix(in srgb,var(--mag) 22%,var(--sheet))}}
+.wt{font-weight:700;font-size:15px}
+.wsky{display:flex;align-items:center;gap:6px;min-width:0}
+.wsky svg{flex:none}
+.wsky small{font-size:12px;color:var(--mute);line-height:1.2}
+.wwind{display:grid;grid-template-columns:auto 1fr;column-gap:6px;align-items:baseline}
+.wwind b{font-size:20px;font-weight:800;grid-row:span 2}
+.wwind small{font-size:12px;color:var(--mute);white-space:nowrap}
+.wwind em{font-style:normal;font-size:12px;color:var(--mute);display:flex;align-items:center;gap:3px;white-space:nowrap}
+.wrain,.wwave{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:2px}
+.wrain b,.wwave b{font-size:15px;font-weight:700}
+.wrain small,.wwave small{font-size:12px;color:var(--mute)}
+.wrain small:last-child{flex-basis:100%}
+.mute{color:var(--mute);font-weight:400!important}
+.wsrc{margin-top:14px}
+@media (max-width:380px){.wsky small{display:none}.whead,.whr{grid-template-columns:44px 34px minmax(0,1.3fr) minmax(0,1fr) minmax(0,.8fr)}}
+/* dialog + toast */
+.dlg{border:0;border-radius:22px;padding:22px 20px 16px;width:min(360px,calc(100vw - 32px));background:var(--sheet);color:var(--ink);opacity:0;transform:scale(.96);transition:opacity .2s,transform .25s var(--ease)}
+.dlg[open]{opacity:1;transform:none}
+@starting-style{.dlg[open]{opacity:0;transform:scale(.96)}}
+.dlg::backdrop{background:rgba(5,15,20,.45)}
+.dlg h3{margin:0 0 6px;font-size:20px;font-weight:800;letter-spacing:-.01em}
+.dlg p{margin:0 0 18px;color:var(--mute);font-size:15px}
+.dbtns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btn.primary{background:var(--ink);color:var(--bg)}
+.btn.danger{background:var(--z3);color:#fff}
+.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:2000;transform:translate(-50%,12px);opacity:0;background:var(--ink);color:var(--bg);font-weight:600;font-size:15px;padding:11px 16px;border-radius:14px;white-space:nowrap;transition:all .25s var(--ease)}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media (max-width:430px){.brand-t{display:none}.brand{padding:7px 9px}}
+@media (min-width:700px){.sheet,.page>*{max-width:640px;margin-left:auto;margin-right:auto}.sheet{border:1px solid var(--rule);border-bottom:0}}
+</style>
+</head>
+<body>
+<main>
+  <!-- ============ HIỆN TẠI ============ -->
+  <section id="v-live" class="view active">
+    <div style="position:relative;flex:1;display:flex;min-height:0">
+      <div id="map" class="chart"></div>
+      <div class="topbar">
+        <span class="brand"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="5" r="2.5"/><path d="M12 7.5V21M7 11h10M4 14c0 4 3.6 7 8 7s8-3 8-7"/></svg><span class="brand-t">Đi Biển</span></span>
+        <span id="recChip" class="chip rec" hidden><span class="dot"></span><span id="recTxt">Đang ghi</span></span>
+        <span id="netChip" class="chip"><span class="dot"></span><span id="netTxt">…</span></span>
+        <span id="gpsChip" class="chip"><span class="dot"></span><span id="gpsTxt">GPS</span></span>
+      </div>
+      <div id="alertBox" class="alert" role="alert"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17v.5"/></svg><span id="alertTxt"></span></div>
+      <button id="btnLocate" class="fab on" aria-label="Về vị trí của tôi" style="bottom:38px"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.4" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg></button>
+    </div>
+
+    <div class="sheet">
+      <div class="row">
+        <div>
+          <div class="label">Cách bờ đất liền</div>
+          <div class="figure"><span class="n" id="dNm">–</span><span class="u">hải lý</span></div>
+          <div class="km tnum" id="dKm">Đang chờ tín hiệu GPS…</div>
+        </div>
+        <div class="compass" aria-label="Hướng về bờ">
+          <svg viewBox="0 0 64 64">
+            <circle cx="32" cy="32" r="30" fill="var(--soft)" stroke="var(--rule)"/>
+            <g stroke="var(--mute)" stroke-width="1.5">
+              <path d="M32 4v6M32 54v6M4 32h6M54 32h6"/>
+            </g>
+            <text x="32" y="19" text-anchor="middle" font-size="9" font-weight="700" fill="var(--mute)">B</text>
+            <g id="needle"><path d="M32 12 39 36H25z" fill="var(--mag)"/><path d="M25 36h14l-7 14z" fill="var(--rule)"/><circle cx="32" cy="36" r="3" fill="var(--sheet)"/></g>
+          </svg>
+          <span id="dDir">Về bờ</span>
+        </div>
+      </div>
+
+      <div class="ruler" aria-hidden="true">
+        <div class="marker" id="rMark"><svg viewBox="0 0 18 16"><path d="M9 16 0 0h18z" fill="var(--ink)"/></svg></div>
+        <div class="bands"><i style="background:var(--z0)"></i><i style="background:var(--z1)"></i><i style="background:var(--z2)"></i><i style="background:var(--z3)"></i><i style="background:var(--z4)"></i></div>
+        <div class="ticks"><span style="left:0">bờ</span><span style="left:20%">3</span><span style="left:40%">6</span><span style="left:60%">12</span><span style="left:80%">24</span><span style="left:100%">48+ hl</span></div>
+      </div>
+
+      <div class="stats">
+        <div><small>Đảo gần nhất</small><b id="dLand">–</b></div>
+        <div><small>Tốc độ</small><b id="spd">–</b></div>
+        <div><small>Hướng đi</small><b id="hdg">–</b></div>
+      </div>
+      <div class="coord"><span id="coord">–</span><span id="acc"></span></div>
+      <div class="note" id="liveMsg"></div>
+      <div id="autoBox" class="auto" aria-live="polite"><span class="adot"></span><div><b id="autoT">Chưa ra khơi</b><small id="autoS">Tự ghi chuyến đi khi ra xa bờ hơn 1 hải lý</small></div></div>
+    </div>
+  </section>
+
+  <!-- ============ LỊCH SỬ ============ -->
+  <section id="v-hist" class="view">
+    <div class="page">
+      <h1>Chuyến đi</h1>
+      <p class="lede tnum" id="histLede">Đường đi và khoảng cách ra bờ của từng chuyến.</p>
+      <div id="tripList"></div>
+    </div>
+    <div id="detail">
+      <div style="position:relative;flex:1;display:flex;min-height:0">
+        <div id="hmap" class="chart"></div>
+        <div class="dhead">
+          <button class="iconbtn" id="btnBack" aria-label="Quay lại"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>Danh sách</button>
+          <span class="sp"></span>
+          <button class="iconbtn" id="btnGpx">GPX</button>
+          <button class="iconbtn" id="btnDel" aria-label="Xoá chuyến đi"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+        </div>
+      </div>
+      <div class="sheet dsheet">
+        <div class="dtitle" id="dTitle"></div>
+        <div class="dsub tnum" id="dSub"></div>
+        <div class="kpis">
+          <div><b id="kMax">–</b><small>xa bờ nhất</small></div>
+          <div><b id="kDist">–</b><small>quãng đường</small></div>
+          <div><b id="kAvg">–</b><small>tốc độ TB</small></div>
+        </div>
+        <div class="profile" id="profile"></div>
+        <div class="readout" id="readout"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ THỜI TIẾT ============ -->
+  <section id="v-wx" class="view">
+    <div class="page">
+      <div class="wtop"><h1>Thời tiết</h1>
+        <button class="iconbtn" id="wxRefresh" aria-label="Tải lại dự báo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>
+      <p class="lede tnum" id="wxWhere">Dự báo 3 ngày, theo từng giờ</p>
+      <div id="wxBody"></div>
+    </div>
+  </section>
+
+  <!-- ============ CÀI ĐẶT ============ -->
+  <section id="v-set" class="view">
+    <div class="page">
+      <h1>Cài đặt</h1>
+      <p class="lede">Mọi dữ liệu chỉ lưu trên điện thoại này.</p>
+      <div class="group">
+        <h2>Hiển thị</h2>
+        <div class="item">Giao diện
+          <div class="seg" id="sTheme"><button data-v="auto">Tự động</button><button data-v="light">Ngày</button><button data-v="dark">Đêm</button></div></div>
+      </div>
+      <div class="group">
+        <h2>Tự động ghi chuyến đi</h2>
+        <p class="help" style="margin-top:6px">Không cần bấm gì. Khi thuyền <b>ra xa bờ</b> quá ngưỡng dưới đây, app tự bắt đầu ghi. Khi <b>vào lại bờ</b> (gần bờ dưới nửa hải lý, lên bờ, hoặc về lại bến đã xuất phát) và ở đó đủ thời gian, app tự lưu thành một chuyến đi.</p>
+        <div class="item"><label for="sStart">Ra khơi khi cách bờ hơn</label><span style="display:flex;align-items:center;gap:8px"><input type="number" id="sStart" min="0.3" step="0.5" inputmode="decimal"> hl</span></div>
+        <div class="item"><label for="sEndMin">Ở gần bờ bao lâu thì kết thúc</label>
+          <select id="sEndMin"><option value="10">10 phút</option><option value="20">20 phút</option><option value="30">30 phút</option><option value="60">1 giờ</option></select></div>
+        <div class="item"><label for="sInterval">Lưu vị trí mỗi</label>
+          <select id="sInterval"><option value="10">10 giây</option><option value="30">30 giây</option><option value="60">1 phút</option><option value="120">2 phút</option><option value="300">5 phút</option></select></div>
+        <div class="item"><label for="sWake">Giữ màn hình sáng</label><input type="checkbox" class="switch" id="sWake"></div>
+        <p class="help">Trình duyệt chỉ đọc GPS khi app <b>đang mở trên màn hình</b>. Cứ mở app trước khi rời bến và để mở suốt chuyến đi (giảm độ sáng, cắm sạc). Nếu lỡ tắt, mở lại thì app ghi tiếp chuyến đang dở. Nếu mở lại khi đã ở bờ, app tự kết thúc chuyến cũ.</p>
+      </div>
+      <div class="group">
+        <h2>Cảnh báo xa bờ</h2>
+        <div class="item"><label for="sAlert">Báo khi cách bờ hơn</label><span style="display:flex;align-items:center;gap:8px"><input type="number" id="sAlert" min="0" step="1" inputmode="numeric"> hl</span></div>
+        <p class="help">Điện thoại rung và hiện báo đỏ khi vượt ngưỡng. Để 0 là tắt.</p>
+      </div>
+      <div class="group">
+        <h2>Dữ liệu</h2>
+        <div class="btns"><button class="btn" id="btnExport">Sao lưu ra file</button><button class="btn" id="btnImport">Khôi phục</button><input type="file" id="fileImport" accept=".json,application/json" hidden></div>
+        <p class="help tnum" id="storageInfo"></p>
+      </div>
+      <div class="group">
+        <h2>Cách tính khoảng cách</h2>
+        <p class="help" style="margin-top:8px">Khoảng cách được tính ngay trên máy, từ toạ độ GPS tới đường bờ biển gần nhất (dữ liệu Natural Earth 1:10 triệu cài sẵn). <b>Không cần mạng.</b> Vùng dữ liệu: 99°–121° Đông, 3°–25° Bắc.</p>
+        <p class="help">1 hải lý = 1,852 km. Sai số đường bờ vài trăm mét. <b>Chỉ để tham khảo</b>: không thay thế máy định vị hàng hải, hải đồ, và không dùng để xác định ranh giới vùng biển.</p>
+        <p class="help">Bản đồ chi tiết © OpenStreetMap. Vùng nào đã xem khi có mạng sẽ được lưu để xem khi mất mạng.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav>
+  <button data-v="v-live" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5z" fill="currentColor"/></svg>Hiện tại</button>
+  <button data-v="v-hist"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg>Chuyến đi</button>
+  <button data-v="v-wx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h7"/></svg>Thời tiết</button>
+  <button data-v="v-set"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>Cài đặt</button>
+</nav>
+
+<script src="lib/leaflet.js"></script>
+<script src="coast.js"></script>
+<script src="app.js"></script>
+<script src="weather.js"></script>
+</body>
+</html>
