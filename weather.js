@@ -11,6 +11,7 @@ const Weather = (() => {
   const capVar = (c) => c <= 3 ? '--z0' : c <= 5 ? '--z1' : c <= 7 ? '--z2' : c <= 9 ? '--z3' : '--z4';
   const capName = (c) => c <= 1 ? 'Lặng gió' : c <= 3 ? 'Gió nhẹ' : c <= 5 ? 'Gió vừa' : c <= 7 ? 'Gió mạnh' : c <= 9 ? 'Gió bão' : c <= 11 ? 'Bão mạnh' : 'Siêu bão';
   const WIND_DIRS = ['Bắc', 'Đông Bắc', 'Đông', 'Đông Nam', 'Nam', 'Tây Nam', 'Tây', 'Tây Bắc'];
+  const SHORT = ['B', 'ĐB', 'Đ', 'ĐN', 'N', 'TN', 'T', 'TB'];
 
   function sky(code, day) {
     if ([95, 96, 99].includes(code)) return { k: 'storm', t: code === 95 ? 'Dông, sấm chớp' : 'Dông kèm mưa đá' };
@@ -39,6 +40,7 @@ const Weather = (() => {
 
   let data = null, dayIdx = 0, loading = false;
   try { data = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { data = null; }
+  if (!data || !Array.isArray(data.hours) || !data.hours.length) data = null;   // bản lưu hỏng hoặc rỗng
 
   async function fetchJson(url) {
     const r = await fetch(url, { cache: 'no-store' });
@@ -46,10 +48,10 @@ const Weather = (() => {
     return r.json();
   }
   async function load(lat, lon) {
-    const q = `latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&timezone=auto&forecast_days=3`;
+    const q = `latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&timezone=auto`;
     const [f, m] = await Promise.all([
-      fetchJson(`https://api.open-meteo.com/v1/forecast?${q}&wind_speed_unit=ms&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,is_day`),
-      fetchJson(`https://marine-api.open-meteo.com/v1/marine?${q}&hourly=wave_height,wave_direction,wave_period`).catch(() => null),
+      fetchJson(`https://api.open-meteo.com/v1/forecast?${q}&forecast_days=16&wind_speed_unit=ms&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,is_day`),
+      fetchJson(`https://marine-api.open-meteo.com/v1/marine?${q}&forecast_days=8&hourly=wave_height,wave_direction,wave_period`).catch(() => null),
     ]);
     const H = f.hourly, M = m && m.hourly, hours = [];
     for (let i = 0; i < H.time.length; i++) {
@@ -61,7 +63,7 @@ const Weather = (() => {
         wave: j >= 0 ? M.wave_height[j] : null, wdir: j >= 0 ? M.wave_direction[j] : null, wper: j >= 0 ? M.wave_period[j] : null,
       });
     }
-    data = { at: Date.now(), lat, lon, offset: f.utc_offset_seconds || 0, hours };
+    data = { v: 2, at: Date.now(), lat, lon, offset: f.utc_offset_seconds || 0, hours };
     localStorage.setItem(KEY, JSON.stringify(data));
   }
 
@@ -145,12 +147,18 @@ const Weather = (() => {
         <div class="wrow"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 15c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2M2 20c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2" fill="none" stroke="#2f8fd8" stroke-width="2" stroke-linecap="round"/></svg><span>${cur.wave != null ? `Sóng ${f1(cur.wave)} m` : 'Không có dữ liệu sóng'} · ${Math.round(cur.temp)}°C</span></div>
       </div></div>`;
 
-    // ---- chọn ngày
-    html += '<div class="wdays" role="tablist">' + ds.map((d, i) => {
-      const hs = data.hours.filter((h) => h.time.startsWith(d)), mx = Math.max(...hs.map((h) => cap(h.wind))), st = hs.some((h) => [95, 96, 99].includes(h.code));
+    // ---- chọn ngày: dải vuốt ngang, mỗi ngày có cấp gió lớn nhất + dông
+    const bolt = '<svg width="12" height="14" viewBox="6 9 14 14" aria-label="có dông"><path d="M12.5 9 9 15.5h3l-1.5 6.5 5-8.5h-3l1.5-4.5z" fill="#e0a200"/></svg>';
+    html += `<div class="wdhead"><b>Chọn ngày</b><span>${ds.length} ngày · vuốt ngang để xem thêm</span></div><div class="wdays" role="tablist" id="wdays">` + ds.map((d, i) => {
+      const hs = data.hours.filter((h) => h.time.startsWith(d)), mx = Math.max(...hs.map((h) => cap(h.wind))), gx = Math.max(...hs.map((h) => cap(h.gust)));
+      const st = hs.some((h) => [95, 96, 99].includes(h.code)), rn = hs.some((h) => h.rain >= 1);
       const [a, b] = dayLabel(d, i);
-      return `<button role="tab" data-i="${i}" class="${i === dayIdx ? 'on' : ''}"><b>${a}</b><small>${b} · cấp ${mx}${st ? ' <svg width="11" height="13" viewBox="6 9 14 14" style="display:inline;vertical-align:-2px" aria-label="có dông"><path d="M12.5 9 9 15.5h3l-1.5 6.5 5-8.5h-3l1.5-4.5z" fill="#e0a200"/></svg>' : ''}</small></button>`;
+      return `<button role="tab" aria-selected="${i === dayIdx}" data-i="${i}" class="${i === dayIdx ? 'on' : ''}${i >= 7 ? ' far' : ''}">
+        <small>${a === 'Hôm nay' || a === 'Ngày mai' ? a : a.replace('Thứ ', 'T').replace('Chủ nhật', 'CN')}</small><span class="wdd">${b}</span>
+        <b style="color:var(${capVar(mx)})">${mx}</b><span class="wdg">giật ${gx}</span>
+        <span class="wdi">${st ? bolt : rn ? icon('rain', 14) : ''}</span></button>`;
     }).join('') + '</div>';
+    if (dayIdx >= 7) html += '<div class="wnote">Dự báo xa hơn 7 ngày kém chính xác, chỉ nên xem để biết xu hướng. Gần ngày đi hãy mở lại để cập nhật.</div>';
 
     // ---- cảnh báo trong ngày
     const w = warnings(dayH);
@@ -174,14 +182,16 @@ const Weather = (() => {
       return `<div class="whr${h.time === cur.time ? ' now' : ''}${bad ? ' bad' : ''}" id="wh-${h.time.slice(11, 13)}">
         <span class="wt">${hh(h.time)}</span>
         <span class="wsky">${icon(s2.k, 26)}<small>${s2.t}</small></span>
-        <span class="wwind"><b style="color:var(${capVar(cc)})">${cc}</b><small>giật ${gc}</small><em>${arrow(h.dir, 14)}${WIND_DIRS[Math.round(h.dir / 45) % 8] || ''}</em></span>
+        <span class="wwind"><b style="color:var(${capVar(cc)})">${cc}</b><small>giật ${gc}</small><em title="${windFrom(h.dir)}">${arrow(h.dir, 14)}${SHORT[Math.round(h.dir / 45) % 8] || ''}</em></span>
         <span class="wrain">${h.rain > 0 ? `<b>${f1(h.rain)}</b><small>mm</small>` : '<b class="mute">–</b>'}<small>${h.pop != null ? h.pop + '%' : ''}</small></span>
         <span class="wwave">${h.wave != null ? `<b>${f1(h.wave)}</b><small>m</small>` : '<b class="mute">–</b>'}</span></div>`;
     }).join('') + '</div>';
-    html += '<p class="help wsrc">Nguồn: Open-Meteo (mô hình dự báo tự động). Cấp gió theo thang Beaufort. Luôn theo dõi thêm bản tin dự báo thời tiết biển và cảnh báo bão chính thức.</p>';
+    html += '<p class="help wsrc">Nguồn: Open-Meteo (mô hình dự báo tự động), thời tiết 16 ngày, sóng 8 ngày. Cấp gió theo thang Beaufort. Luôn theo dõi thêm bản tin dự báo thời tiết biển và cảnh báo bão chính thức.</p>';
     el.innerHTML = html;
 
     el.querySelectorAll('.wdays button').forEach((b) => b.onclick = () => { dayIdx = +b.dataset.i; render(); });
+    const on = el.querySelector('.wdays button.on'), strip = $('wdays');
+    if (on && strip) strip.scrollLeft = on.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2;
     el.querySelectorAll('.wbar').forEach((b) => b.onclick = () => {
       const r = document.getElementById('wh-' + b.dataset.t.slice(11, 13));
       if (r) { r.scrollIntoView({ behavior: 'smooth', block: 'center' }); r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash'); }
@@ -192,10 +202,10 @@ const Weather = (() => {
     const pos = (typeof last !== 'undefined' && last) || JSON.parse(localStorage.getItem('lastPos') || 'null');
     if (!pos || loading || !navigator.onLine) return render();
     const moved = data ? haversine(data.lat, data.lon, pos.lat, pos.lon) : Infinity;
-    if (!force && data && Date.now() - data.at < 3600e3 && moved < 20) return render();
+    if (!force && data && data.v === 2 && Date.now() - data.at < 3600e3 && moved < 20) return render();
     loading = true; render();
     try { await load(pos.lat, pos.lon); if (force) toast('Đã cập nhật dự báo'); }
-    catch (e) { toast('Không tải được dự báo. Kiểm tra kết nối mạng.'); }
+    catch (e) { if (force || $('v-wx').classList.contains('active')) toast('Không tải được dự báo. Kiểm tra kết nối mạng.'); }
     loading = false; render();
   }
   return { render, refresh };

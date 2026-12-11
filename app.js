@@ -147,7 +147,8 @@ const DB = (() => {
 })();
 
 /* ---------------- Settings ---------------- */
-const S = Object.assign({ interval: 30, wake: true, alertNm: 0, theme: 'auto', startNm: 1, endNm: 0.5, endMin: 20 }, JSON.parse(localStorage.getItem('settings') || '{}'));
+const S = Object.assign({ theme: 'auto', startNm: 1, endNm: 0.5 }, JSON.parse(localStorage.getItem('settings') || '{}'));
+S.interval = 30; S.endMin = 30;                    // cố định: 1 điểm / 30 giây khi đang mở, 30 phút gần bờ
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(S));
 
 /* ---------------- Theme ---------------- */
@@ -230,7 +231,7 @@ let boat, accCircle, shoreLine, shoreDot, trackLine, follow = true, firstFix = t
 map.on('dragstart', () => { follow = false; $('btnLocate').classList.remove('on'); });
 
 let lastPosSaved = 0, wxTried = false;
-let last = null, lastSaved = null, activeTrip = null, alerted = false, wakeLock = null;
+let last = null, lastSaved = null, activeTrip = null;
 
 function updateNet() { setChip('netChip', navigator.onLine ? 'ok' : 'warn', navigator.onLine ? 'Có mạng' : 'Mất mạng'); }
 addEventListener('online', updateNet); addEventListener('offline', updateNet); updateNet();
@@ -299,13 +300,6 @@ function onPos(pos) {
     else map.flyTo(ll, 11);
   } else if (follow) map.panTo(ll, { animate: true, duration: 0.6 });
 
-  if (S.alertNm > 0 && main) {
-    const far = main.km / NM > S.alertNm;
-    $('alertTxt').textContent = `Đã ra xa bờ hơn ${S.alertNm} hải lý`;
-    $('alertBox').classList.toggle('show', far);
-    if (far && !alerted && navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
-    alerted = far;
-  } else $('alertBox').classList.remove('show');
 
   autoTrip({ t: now, lat, lon, acc: c.accuracy, spd: spdKn, shore: main ? main.km : 0, land: any ? any.km : 0 }, any ? any.km / NM : 0, land);
 }
@@ -324,20 +318,27 @@ $('btnLocate').onclick = () => {
 };
 
 /* ---------------- Tự động ghi chuyến đi ----------------
-   Ra xa đất (kể cả đảo) hơn S.startNm hải lý → bắt đầu chuyến.
-   Về sát bờ (dưới S.endNm hải lý, hoặc lên bờ, hoặc về lại bến xuất phát)
-   liên tục S.endMin phút → kết thúc và lưu vào lịch sử.            */
-const recent = [];                 // các vị trí gần đây khi chưa có chuyến (để chuyến có cả đoạn rời bến)
+   Người đi biển chỉ mở app xem nhanh rồi tắt, nên MỖI LẦN MỞ APP là một điểm.
+   - Lần mở ở ngoài khơi (cách đất hơn S.startNm hải lý) → bắt đầu chuyến,
+     lấy luôn lần mở gần nhất ở bến (trong 12 giờ) làm điểm xuất phát.
+   - Lần mở ở bờ (lên bờ, sát bờ, hoặc về lại bến xuất phát) sau ≥ 30 phút → kết thúc, lưu vào lịch sử.
+   - Chuyến cũ có điểm cuối ở gần bờ, rồi hơn 6 giờ sau mới mở lại ở ngoài khơi
+     → coi như chuyến cũ đã về, kết thúc nó và bắt đầu chuyến mới.          */
 let queue = Promise.resolve();
 const autoTrip = (p, nearLandNm, onLand) => (queue = queue.then(() => autoStep(p, nearLandNm, onLand)).catch((e) => console.error(e)));
 
 async function autoStep(p, nearLandNm, onLand) {
-  if (p.acc > 200) return;
+  if (p.acc > 200) return;                                          // chờ GPS đủ chính xác
+  const atSea = !onLand && nearLandNm > S.startNm;
+  if (activeTrip && atSea && lastSaved && p.t - lastSaved.t > 6 * 3600e3 && (lastSaved.land ?? 99) / NM < S.startNm * 2) {
+    await endTrip(true);                                            // chuyến trước đã về bờ lúc app đang tắt
+  }
   if (!activeTrip) {
-    if (!recent.length || p.t - recent[recent.length - 1].t >= S.interval * 1000) recent.push(p);
-    while (recent.length && p.t - recent[0].t > 30 * 60000) recent.shift();
-    if (!onLand && nearLandNm > S.startNm && p.acc <= 100) await startTrip(p);
-    else refreshTripUi();
+    if (atSea && p.acc <= 100) await startTrip(p);
+    else {
+      if (!atSea) localStorage.setItem('lastShore', JSON.stringify(p));   // điểm ở bến gần nhất
+      refreshTripUi();
+    }
     return;
   }
   const port = activeTrip.port;
@@ -345,8 +346,9 @@ async function autoStep(p, nearLandNm, onLand) {
   const gap = lastSaved ? p.t - lastSaved.t : 0;
   if (atShore) {
     if (!activeTrip.shoreSince) { activeTrip.shoreSince = p.t; await DB.putTrip(activeTrip); }
-    if (p.t - activeTrip.shoreSince >= S.endMin * 60000 || gap >= S.endMin * 60000) {
+    if (onLand || p.t - activeTrip.shoreSince >= S.endMin * 60000 || gap >= S.endMin * 60000) {
       await addToTrip(p);
+      localStorage.setItem('lastShore', JSON.stringify(p));
       return endTrip();
     }
   } else if (activeTrip.shoreSince) { activeTrip.shoreSince = null; await DB.putTrip(activeTrip); }
@@ -373,27 +375,30 @@ async function addToTrip(p) {
 function newTrack(lls) { return L.polyline(lls, { color: cssColor('--ink'), weight: 3, opacity: .55, lineJoin: 'round', interactive: false }).addTo(map); }
 
 async function startTrip(p) {
-  const before = recent.splice(0);
-  const first = before[0] || p;
+  let dep = null;
+  try { dep = JSON.parse(localStorage.getItem('lastShore') || 'null'); } catch (e) { dep = null; }
+  if (dep && (p.t - dep.t > 12 * 3600e3 || p.t < dep.t)) dep = null;   // điểm ở bến quá cũ thì bỏ
+  const first = dep || p;
   activeTrip = { id: 't' + first.t, start: first.t, end: p.t, dist: 0, count: 0, maxShore: 0, active: true, shoreSince: null,
-    port: before.length && (before[0].land ?? 99) / NM < S.startNm ? { lat: before[0].lat, lon: before[0].lon } : null };
+    port: dep ? { lat: dep.lat, lon: dep.lon } : null };
   lastSaved = null;
   localStorage.setItem('activeTrip', activeTrip.id);
+  localStorage.removeItem('lastShore');
   trackLine = newTrack([]);
-  for (const q of before) await addToTrip(q);
+  if (dep) await addToTrip(dep);
   await addToTrip(p);
   refreshTripUi(); toast('Đã ra khơi: bắt đầu ghi chuyến đi');
   if (navigator.vibrate) navigator.vibrate(60);
 }
-async function endTrip() {
+async function endTrip(quiet) {
   const t = activeTrip;
   t.active = false; t.profile = null; t.shoreSince = null;
   activeTrip = null; lastSaved = null;
   localStorage.removeItem('activeTrip');
   if (trackLine) { map.removeLayer(trackLine); trackLine = null; }
-  if (t.count < 3 || (t.maxShore || 0) / NM < S.startNm * 0.8) { await DB.deleteTrip(t.id); refreshTripUi(); return; }  // nhiễu GPS, không phải chuyến thật
+  if (t.count < 2 || (t.maxShore || 0) / NM < S.startNm * 0.8) { await DB.deleteTrip(t.id); refreshTripUi(); return; }  // nhiễu GPS, không phải chuyến thật
   await DB.putTrip(t);
-  refreshTripUi(); toast('Đã vào bờ: chuyến đi đã được lưu');
+  refreshTripUi(); if (!quiet) toast('Đã vào bờ: chuyến đi đã được lưu');
   if (navigator.vibrate) navigator.vibrate([60, 80, 60]);
 }
 
@@ -403,20 +408,19 @@ function refreshTripUi() {
   if (!activeTrip) {
     box.className = 'auto';
     $('autoT').textContent = last && last.onLand ? 'Đang ở trên bờ' : 'Chưa ra khơi';
-    $('autoS').textContent = `Tự ghi chuyến đi khi ra xa bờ hơn ${fmtNum(S.startNm, S.startNm % 1 ? 1 : 0)} hải lý`;
+    $('autoS').textContent = `Mở app khi ra khơi, app tự ghi chuyến đi (từ ${fmtNum(S.startNm, S.startNm % 1 ? 1 : 0)} hải lý)`;
     return;
   }
   const t = activeTrip, dur = Date.now() - t.start;
   $('recTxt').textContent = clock(dur);
   if (t.shoreSince) {
-    const left = Math.max(1, Math.ceil(S.endMin - (Date.now() - t.shoreSince) / 60000));
     box.className = 'auto near';
     $('autoT').textContent = 'Đã về gần bờ';
-    $('autoS').textContent = `Tự lưu chuyến đi sau ${left} phút nếu vẫn ở gần bờ`;
+    $('autoS').textContent = `Mở lại app khi đã vào bến để lưu chuyến đi`;
   } else {
     box.className = 'auto sea';
     $('autoT').textContent = 'Đang đi biển';
-    $('autoS').textContent = `Từ ${fmtTime(t.start)} · ${fmtDur(dur)} · đã đi ${fmtNum(t.dist / NM, 1)} hl`;
+    $('autoS').textContent = `Từ ${fmtTime(t.start)}${new Date(t.start).toDateString() !== new Date().toDateString() ? ' ' + new Date(t.start).toLocaleDateString('vi-VN', { day: 'numeric', month: 'numeric' }) : ''} · ${t.count} lần ghi · xa bờ nhất ${fmtNum((t.maxShore || 0) / NM, 1)} hl`;
   }
 }
 setInterval(refreshTripUi, 20000);
@@ -433,12 +437,6 @@ async function resumeTrip() {
   refreshTripUi();
 }
 
-async function requestWake() {
-  if (!S.wake || !('wakeLock' in navigator) || wakeLock) return;
-  try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => (wakeLock = null)); } catch (e) { /* bỏ qua */ }
-}
-function releaseWake() { if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; } }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') requestWake(); });
 
 /* ---------------- Tabs ---------------- */
 document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
@@ -446,7 +444,6 @@ document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === b.dataset.v));
   if (b.dataset.v === 'v-live') setTimeout(() => map.invalidateSize(), 60);
   if (b.dataset.v === 'v-hist') showList();
-  if (b.dataset.v === 'v-set') showStorage();
   if (b.dataset.v === 'v-wx') Weather.refresh();
   if (navigator.vibrate) navigator.vibrate(8);
 });
@@ -515,6 +512,7 @@ async function showTrip(id) {
     run.push(ll);
   }
   flush();
+  for (const p of pts) L.circleMarker([p.lat, p.lon], { radius: 4, color: '#fff', weight: 1.5, fillColor: zoneColor((p.shore || 0) / NM), fillOpacity: 1, interactive: false }).addTo(hLayer);
   let far = null;
   if (pts.length) {
     L.marker([pts[0].lat, pts[0].lon], { icon: pin(cssColor('--z0'), 'Xuất phát') }).bindPopup(`<b>Xuất phát</b><br>${fmtTime(pts[0].t)}`).addTo(hLayer);
@@ -528,7 +526,7 @@ async function showTrip(id) {
   hMark = L.circleMarker([0, 0], { radius: 8, color: '#fff', weight: 3, fillColor: cssColor('--mag'), fillOpacity: 1, interactive: false });
 
   $('dTitle').textContent = fmtDate(t.start);
-  $('dSub').textContent = `${fmtTime(t.start)} – ${t.active ? 'đang ghi' : fmtTime(t.end)} · ${fmtDur(t.end - t.start)} · ${t.count} điểm`;
+  $('dSub').textContent = `${fmtTime(t.start)} – ${t.active ? 'đang ghi' : fmtTime(t.end)} · ${fmtDur(t.end - t.start)} · ${t.count} lần ghi`;
   const nm = (t.maxShore || 0) / NM;
   $('kMax').innerHTML = `<span style="color:var(${zoneVar(nm)})">${fmtNum(nm, 1)}</span> hl`;
   $('kDist').textContent = `${fmtNum(t.dist / NM, 1)} hl`;
@@ -617,50 +615,11 @@ function download(name, text, type) {
 }
 
 /* ---------------- Cài đặt ---------------- */
-$('sInterval').value = String(S.interval);
-$('sWake').checked = S.wake;
-$('sAlert').value = S.alertNm;
-$('sStart').value = S.startNm; $('sEndMin').value = String(S.endMin);
+$('sStart').value = S.startNm;
 $('sStart').onchange = (e) => { S.startNm = Math.max(0.3, +e.target.value || 1); e.target.value = S.startNm; S.endNm = Math.min(0.5, S.startNm / 2); saveSettings(); refreshTripUi(); };
-$('sEndMin').onchange = (e) => { S.endMin = +e.target.value; saveSettings(); refreshTripUi(); };
-$('sInterval').onchange = (e) => { S.interval = +e.target.value; saveSettings(); };
-$('sWake').onchange = (e) => { S.wake = e.target.checked; saveSettings(); S.wake ? requestWake() : releaseWake(); };
-$('sAlert').onchange = (e) => { S.alertNm = Math.max(0, +e.target.value || 0); saveSettings(); alerted = false; };
 document.querySelectorAll('#sTheme button').forEach((b) => b.onclick = () => { S.theme = b.dataset.v; saveSettings(); applyTheme(); });
 
-async function showStorage() {
-  const trips = await DB.trips();
-  let s = `${trips.length} chuyến đi đã lưu.`;
-  if (navigator.storage && navigator.storage.estimate) {
-    const e = await navigator.storage.estimate();
-    s += ` Đang dùng ${fmtNum((e.usage || 0) / 1048576, 1)} MB.`;
-  }
-  $('storageInfo').textContent = s + ' Nên sao lưu định kỳ để không mất dữ liệu khi đổi máy hoặc xoá trình duyệt.';
-}
-$('btnExport').onclick = async () => {
-  const data = { app: 'dibien', v: 1, trips: await DB.trips(), points: await DB.allPoints() };
-  const d = new Date();
-  download(`di-bien-saoluu-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`, JSON.stringify(data), 'application/json');
-};
-$('btnImport').onclick = () => $('fileImport').click();
-$('fileImport').onchange = async (e) => {
-  const f = e.target.files[0]; if (!f) return;
-  try {
-    const data = JSON.parse(await f.text());
-    if (data.app !== 'dibien') throw new Error('file không đúng định dạng');
-    const have = new Set((await DB.trips()).map((t) => t.id));
-    let n = 0;
-    for (const t of data.trips) {
-      if (have.has(t.id)) continue;
-      t.active = false; await DB.putTrip(t); n++;
-      for (const p of data.points.filter((p) => p.trip === t.id)) await DB.addPoint(p);
-    }
-    toast(`Đã khôi phục ${n} chuyến đi`); showStorage();
-  } catch (err) { toast('Không đọc được file: ' + err.message); }
-  e.target.value = '';
-};
-
 /* ---------------- Khởi động ---------------- */
-resumeTrip(); requestWake();
+resumeTrip();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');

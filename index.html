@@ -78,8 +78,6 @@ main{flex:1;position:relative;min-height:0}
 .fab:active{transform:scale(.94)}
 .fab.on{color:var(--mag)}
 #btnLocate{bottom:16px}
-.alert{position:absolute;z-index:600;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 64px);background:var(--z3);color:#fff;font-weight:700;padding:12px 14px;border-radius:14px;display:flex;gap:10px;align-items:center;transform:translateY(-20px);opacity:0;pointer-events:none;transition:all .3s var(--ease)}
-.alert.show{transform:none;opacity:1}
 
 /* ---------- sheet ---------- */
 .sheet{background:var(--sheet);border-top:1px solid var(--rule);border-radius:22px 22px 0 0;margin-top:-22px;position:relative;z-index:550;padding:16px 20px 14px}
@@ -205,11 +203,20 @@ select,input[type=number]{font:inherit;font-size:16px;color:var(--ink);backgroun
 .wnowside{display:grid;gap:9px;font-size:14px;line-height:1.3}
 .wrow{display:flex;align-items:center;gap:9px}
 .wrow svg{flex:none;color:var(--ink)}
-.wdays{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:16px 0 12px;background:var(--soft);border-radius:16px;padding:4px}
-.wdays button{border-radius:12px;padding:8px 6px;text-align:center;color:var(--mute);transition:background .2s,color .2s}
-.wdays button b{display:block;font-size:15px}
-.wdays button small{font-size:12px;white-space:nowrap}
-.wdays button.on{background:var(--sheet);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.wdhead{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:18px 2px 8px;font-size:15px}
+.wdhead span{font-size:12px;color:var(--mute)}
+.wdays{display:flex;gap:6px;overflow-x:auto;scroll-snap-type:x proximity;padding:2px 2px 8px;margin:0 -16px 8px;padding-left:16px;padding-right:16px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.wdays::-webkit-scrollbar{display:none}
+.wdays button{flex:none;width:68px;scroll-snap-align:center;display:flex;flex-direction:column;align-items:center;gap:1px;padding:8px 4px 6px;border-radius:16px;background:var(--sheet);border:1px solid var(--rule);color:var(--ink);transition:background .2s,border-color .2s,transform .15s}
+.wdays button:active{transform:scale(.96)}
+.wdays button small{font-size:12px;font-weight:600;color:var(--mute);white-space:nowrap}
+.wdays .wdd{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.wdays button b{font-size:24px;font-weight:800;line-height:1.15;font-variant-numeric:tabular-nums}
+.wdays .wdg{font-size:11px;color:var(--mute);white-space:nowrap}
+.wdays .wdi{height:16px;display:grid;place-items:center}
+.wdays button.far{opacity:.78}
+.wdays button.on{background:var(--soft);border-color:var(--mag);box-shadow:inset 0 0 0 1.5px var(--mag);opacity:1}
+.wdays button.on small{color:var(--mag)}
 .walert{display:flex;gap:10px;align-items:flex-start;border-radius:14px;padding:10px 12px;margin-bottom:8px}
 .walert svg{flex:none;margin-top:2px}
 .walert b{display:block;font-size:15px}
@@ -285,7 +292,6 @@ select,input[type=number]{font:inherit;font-size:16px;color:var(--ink);backgroun
         <span id="netChip" class="chip"><span class="dot"></span><span id="netTxt">…</span></span>
         <span id="gpsChip" class="chip"><span class="dot"></span><span id="gpsTxt">GPS</span></span>
       </div>
-      <div id="alertBox" class="alert" role="alert"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17v.5"/></svg><span id="alertTxt"></span></div>
       <button id="btnLocate" class="fab on" aria-label="Về vị trí của tôi" style="bottom:38px"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.4" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg></button>
     </div>
 
@@ -379,24 +385,8 @@ select,input[type=number]{font:inherit;font-size:16px;color:var(--ink);backgroun
       </div>
       <div class="group">
         <h2>Tự động ghi chuyến đi</h2>
-        <p class="help" style="margin-top:6px">Không cần bấm gì. Khi thuyền <b>ra xa bờ</b> quá ngưỡng dưới đây, app tự bắt đầu ghi. Khi <b>vào lại bờ</b> (gần bờ dưới nửa hải lý, lên bờ, hoặc về lại bến đã xuất phát) và ở đó đủ thời gian, app tự lưu thành một chuyến đi.</p>
-        <div class="item"><label for="sStart">Ra khơi khi cách bờ hơn</label><span style="display:flex;align-items:center;gap:8px"><input type="number" id="sStart" min="0.3" step="0.5" inputmode="decimal"> hl</span></div>
-        <div class="item"><label for="sEndMin">Ở gần bờ bao lâu thì kết thúc</label>
-          <select id="sEndMin"><option value="10">10 phút</option><option value="20">20 phút</option><option value="30">30 phút</option><option value="60">1 giờ</option></select></div>
-        <div class="item"><label for="sInterval">Lưu vị trí mỗi</label>
-          <select id="sInterval"><option value="10">10 giây</option><option value="30">30 giây</option><option value="60">1 phút</option><option value="120">2 phút</option><option value="300">5 phút</option></select></div>
-        <div class="item"><label for="sWake">Giữ màn hình sáng</label><input type="checkbox" class="switch" id="sWake"></div>
-        <p class="help">Trình duyệt chỉ đọc GPS khi app <b>đang mở trên màn hình</b>. Cứ mở app trước khi rời bến và để mở suốt chuyến đi (giảm độ sáng, cắm sạc). Nếu lỡ tắt, mở lại thì app ghi tiếp chuyến đang dở. Nếu mở lại khi đã ở bờ, app tự kết thúc chuyến cũ.</p>
-      </div>
-      <div class="group">
-        <h2>Cảnh báo xa bờ</h2>
-        <div class="item"><label for="sAlert">Báo khi cách bờ hơn</label><span style="display:flex;align-items:center;gap:8px"><input type="number" id="sAlert" min="0" step="1" inputmode="numeric"> hl</span></div>
-        <p class="help">Điện thoại rung và hiện báo đỏ khi vượt ngưỡng. Để 0 là tắt.</p>
-      </div>
-      <div class="group">
-        <h2>Dữ liệu</h2>
-        <div class="btns"><button class="btn" id="btnExport">Sao lưu ra file</button><button class="btn" id="btnImport">Khôi phục</button><input type="file" id="fileImport" accept=".json,application/json" hidden></div>
-        <p class="help tnum" id="storageInfo"></p>
+        <p class="help" style="margin-top:6px"><b>Mỗi lần mở app là vị trí được ghi lại</b>, không cần bấm gì và không cần mở app liên tục. Chỉ cần mở xem lúc rời bến, vài lần ngoài khơi và lúc về bến, app tự nối các lần đó thành một chuyến đi.</p>
+        <div class="item"><label for="sStart">Tính là ra khơi khi cách bờ hơn</label><span style="display:flex;align-items:center;gap:8px"><input type="number" id="sStart" min="0.3" step="0.5" inputmode="decimal"> hl</span></div>
       </div>
       <div class="group">
         <h2>Cách tính khoảng cách</h2>
